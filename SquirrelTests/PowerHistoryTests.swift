@@ -71,7 +71,7 @@ final class PowerHistoryTests: XCTestCase {
         try await waitForWrites(history)
 
         monitor.forget(original)
-        settings.remove(id: original.id)
+        try settings.remove(id: original.id)
         try await waitForWrites(history)
 
         let reloaded = SettingsStore(defaults: defaults, credentialStore: credentials)
@@ -215,6 +215,12 @@ final class MacProtectionStatusTests: XCTestCase {
             device: device, integration: integration, advice: advice,
             preferences: preferences, integrationUnavailable: false
         )
+    }
+
+    func testPausedOrIncompleteMonitoringNeverClaimsProtection() {
+        XCTAssertEqual(evaluate(.paused, advice()).level, .inactive)
+        XCTAssertEqual(evaluate(.incompleteTelemetry, advice()).level, .attention)
+        XCTAssertFalse(evaluate(.incompleteTelemetry, advice()).isConnected)
     }
 
     func testActiveNeedsBothRecognitionAndARule() {

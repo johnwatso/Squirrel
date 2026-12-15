@@ -1,6 +1,16 @@
 import Foundation
 import os
 
+/// A single owner of the Mac's published UPS. Tests can use an in-memory actor.
+public protocol PowerSourcePublishing: Actor {
+    nonisolated var isSupported: Bool { get }
+    nonisolated func systemUPS(named name: String) -> SystemPowerSources.Entry?
+    var isPublishing: Bool { get }
+    var publishedSnapshot: PowerSourceSnapshot? { get }
+    @discardableResult func publish(_ snapshot: PowerSourceSnapshot) throws -> Bool
+    func withdraw()
+}
+
 /// Publishes a UPS power source to macOS, so the Mac behaves as though a UPS
 /// were plugged into it: the battery menu bar item, System Settings → Energy →
 /// UPS Options, and `powerd`'s own emergency shutdown thresholds
@@ -15,7 +25,7 @@ import os
 /// The symbols are exported from IOKit and present in the SDK's `IOKit.tbd`,
 /// but they are not declared in the public headers, so they are resolved at
 /// runtime and every failure path degrades rather than trapping.
-public actor PowerSourcePublisher {
+public actor PowerSourcePublisher: PowerSourcePublishing {
     public enum PublishError: Error, Equatable {
         /// IOKit did not hand back the undocumented symbols. macOS has changed;
         /// fall back to app-level handling and tell the user plainly.
@@ -64,6 +74,10 @@ public actor PowerSourcePublisher {
 
     /// Whether this build of macOS still exposes the mechanism at all.
     public nonisolated var isSupported: Bool { symbols != nil }
+
+    public nonisolated func systemUPS(named name: String) -> SystemPowerSources.Entry? {
+        SystemPowerSources.publishedUPS(named: name)
+    }
 
     public var isPublishing: Bool { handle != nil }
 

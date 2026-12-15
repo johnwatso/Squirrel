@@ -10,7 +10,7 @@ final class ConnectionEditorTests: XCTestCase {
         let original = fixture.device
         fixture.credentials.setPassword("old-secret", forAccount: original.keychainAccount)
         var saves = 0
-        let editor = ConnectionEditorModel(device: original, settings: fixture.settings, probe: { configuration in
+        let editor = try ConnectionEditorModel(device: original, settings: fixture.settings, probe: { configuration in
             XCTAssertEqual(configuration.host, "new.local")
             return [fixture.candidate]
         }, onSave: { saves += 1 })
@@ -42,16 +42,71 @@ final class ConnectionEditorTests: XCTestCase {
     }
 
     @MainActor
+    func testChangingEndpointClearsTheSavedSignInBeforeProbing() async throws {
+        let fixture = try EditorFixture()
+        defer { fixture.cleanUp() }
+        fixture.credentials.setPassword("fixture", forAccount: fixture.device.keychainAccount)
+        for changeHost in [true, false] {
+            let editor = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { configuration in
+                XCTAssertNil(configuration.username)
+                XCTAssertNil(configuration.password)
+                return [fixture.candidate]
+            })
+            if changeHost { editor.host = "other.local" } else { editor.port = "3500" }
+            await editor.testConnection()
+            XCTAssertTrue(editor.canSave)
+        }
+    }
+
+    @MainActor
+    func testCredentialErrorsPreventSavingOrRemovingTheDevice() async throws {
+        let suite = "SquirrelTests.Keychain.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, credentialStore: UnwritableCredentials())
+        let device = UPSDevice(displayName: "Rack", host: "one.local", upsName: "rack", username: "monitor")
+        settings.upsert(device)
+        let editor = try ConnectionEditorModel(device: device, settings: settings, probe: { _ in
+            [UPSCandidate(name: "rack", serverDescription: nil, reading: UPSReading(upsName: "rack", variables: ["ups.status": "OL"]))]
+        })
+        editor.username = "new"
+        editor.password = "fixture"
+        await editor.testConnection()
+        XCTAssertTrue(editor.canSave)
+        XCTAssertFalse(editor.save())
+        XCTAssertNotNil(editor.error)
+        XCTAssertThrowsError(try settings.remove(id: device.id))
+        XCTAssertEqual(settings.devices, [device])
+    }
+
+    @MainActor
+    func testFailedCredentialMoveRestoresDestinationAndKeepsOriginal() throws {
+        let suite = "SquirrelTests.Move.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let original = UPSDevice(displayName: "Rack", host: "old.local", upsName: "rack")
+        var moved = original
+        moved.host = "new.local"
+        let store = FailingMoveCredentials(protectedAccount: original.keychainAccount)
+        let settings = SettingsStore(defaults: defaults, credentialStore: store)
+        settings.upsert(original)
+        XCTAssertThrowsError(try settings.saveConnection(moved, password: "different"))
+        XCTAssertEqual(settings.devices, [original])
+        XCTAssertEqual(try settings.password(for: original), "original")
+        XCTAssertNil(try settings.password(for: moved))
+    }
+
+    @MainActor
     func testFailureAndFieldEditsCannotSaveAnUntestedDraft() async throws {
         let fixture = try EditorFixture()
         defer { fixture.cleanUp() }
-        let failed = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in throw NUTError.accessDenied })
+        let failed = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in throw NUTError.accessDenied })
         failed.host = "new.local"
         await failed.testConnection()
         XCTAssertFalse(failed.canSave)
         XCTAssertFalse(failed.save())
         XCTAssertNotNil(failed.error)
-        let editor = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [fixture.candidate] })
+        let editor = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [fixture.candidate] })
         editor.host = "new.local"
         await editor.testConnection()
         XCTAssertTrue(editor.canSave)
@@ -66,7 +121,7 @@ final class ConnectionEditorTests: XCTestCase {
         let fixture = try EditorFixture()
         defer { fixture.cleanUp() }
         var editor: ConnectionEditorModel!
-        editor = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in
+        editor = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in
             // What a focused text field does when the test disables it.
             editor.host = editor.host
             return [fixture.candidate]
@@ -83,7 +138,7 @@ final class ConnectionEditorTests: XCTestCase {
         defer { fixture.cleanUp() }
         let another = UPSCandidate(name: "other", serverDescription: nil, reading: fixture.candidate.reading)
         let unavailable = UPSCandidate(name: "offline", serverDescription: nil, reading: nil)
-        let editor = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [another, unavailable] })
+        let editor = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [another, unavailable] })
         await editor.testConnection()
         XCTAssertNil(editor.selectedUPSName)
         XCTAssertFalse(editor.canSave)
@@ -99,7 +154,7 @@ final class ConnectionEditorTests: XCTestCase {
         defer { fixture.cleanUp() }
         for readable in [false, true] {
             let sole = UPSCandidate(name: "only-ups", serverDescription: nil, reading: readable ? fixture.candidate.reading : nil)
-            let editor = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [sole] })
+            let editor = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [sole] })
             await editor.testConnection()
             XCTAssertEqual(editor.selectedUPSName, "only-ups")
             XCTAssertEqual(editor.canSave, readable)
@@ -114,7 +169,7 @@ final class ConnectionEditorTests: XCTestCase {
         defer { fixture.cleanUp() }
         for cancel in [false, true] {
             var pending: CheckedContinuation<[UPSCandidate], Error>?
-            let editor = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in
+            let editor = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in
                 try await withCheckedThrowingContinuation { pending = $0 }
             })
             editor.host = "new.local"
@@ -133,7 +188,7 @@ final class ConnectionEditorTests: XCTestCase {
     func testInvalidFieldsUnchangedConnectionAndEmptyServer() async throws {
         let fixture = try EditorFixture()
         defer { fixture.cleanUp() }
-        let editor = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [fixture.candidate] })
+        let editor = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [fixture.candidate] })
         await editor.testConnection()
         XCTAssertFalse(editor.canSave)
         editor.port = "65536"
@@ -146,7 +201,7 @@ final class ConnectionEditorTests: XCTestCase {
         editor.host = "   "
         await editor.testConnection()
         XCTAssertNotNil(editor.error)
-        let empty = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [] })
+        let empty = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [] })
         empty.host = "empty.local"
         await empty.testConnection()
         XCTAssertNotNil(empty.error)
@@ -158,11 +213,11 @@ final class ConnectionEditorTests: XCTestCase {
         for mode in ["removed", "changed", "duplicate"] {
             let fixture = try EditorFixture()
             defer { fixture.cleanUp() }
-            let editor = ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [fixture.candidate] })
+            let editor = try ConnectionEditorModel(device: fixture.device, settings: fixture.settings, probe: { _ in [fixture.candidate] })
             editor.host = "new.local"
             await editor.testConnection()
             switch mode {
-            case "removed": fixture.settings.remove(id: fixture.device.id)
+            case "removed": try fixture.settings.remove(id: fixture.device.id)
             case "changed":
                 var changed = fixture.device
                 changed.host = "changed.local"
@@ -206,5 +261,28 @@ private final class EditorCredentials: CredentialStoring, @unchecked Sendable {
     func setPassword(_ password: String?, forAccount account: String) {
         lock.lock(); defer { lock.unlock() }
         values[account] = password
+    }
+}
+
+private struct UnwritableCredentials: CredentialStoring {
+    func password(forAccount account: String) -> String? { "original" }
+    func setPassword(_ password: String?, forAccount account: String) throws {
+        throw CredentialError(status: errSecInteractionNotAllowed)
+    }
+}
+
+private struct FailingMoveCredentials: CredentialStoring {
+    let protectedAccount: String
+    private let other = EditorCredentials()
+
+    init(protectedAccount: String) { self.protectedAccount = protectedAccount }
+
+    func password(forAccount account: String) -> String? {
+        account == protectedAccount ? "original" : other.password(forAccount: account)
+    }
+
+    func setPassword(_ password: String?, forAccount account: String) throws {
+        if account == protectedAccount { throw CredentialError(status: errSecInteractionNotAllowed) }
+        other.setPassword(password, forAccount: account)
     }
 }

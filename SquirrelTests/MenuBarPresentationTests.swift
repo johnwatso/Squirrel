@@ -53,6 +53,13 @@ final class MenuBarPresentationTests: XCTestCase {
         XCTAssertEqual(MenuBarPresentation.symbolName(for: .failed("x")), "bolt.slash.fill")
     }
 
+    func testUnknownPowerStateDoesNotLookLikeMains() {
+        let line = MenuBarPresentation.powerStatus(for: state("UNKNOWN"))
+        XCTAssertEqual(line.title, "Status unknown")
+        XCTAssertEqual(line.symbol, "questionmark.circle")
+        XCTAssertEqual(line.tone, .caution)
+    }
+
     func testPercentageAppearsOnlyWhenTheChosenModeAsksForIt() {
         XCTAssertNil(MenuBarPresentation.menuBarText(for: state("OL"), display: .iconOnly))
         XCTAssertNil(MenuBarPresentation.menuBarText(for: state("OL"), display: .percentageDuringOutage))

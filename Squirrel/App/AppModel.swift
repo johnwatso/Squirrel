@@ -26,7 +26,6 @@ final class AppModel: ObservableObject {
     let monitor: UPSMonitor
     let sleepAssertion: SleepAssertionService
     let powerSchedule = PowerScheduleService()
-    let publisher: PowerSourcePublisher
     let discovery = NUTDiscoveryService()
     let loginItem = LoginItemService()
     let notifications: NotificationService
@@ -66,7 +65,6 @@ final class AppModel: ObservableObject {
         let history = PowerHistory(inMemory: isRunningTests)
         self.settings = settings
         self.history = history
-        self.publisher = publisher
         self.sleepAssertion = sleepAssertion
         self.notifications = notifications
         self.monitor = UPSMonitor(
@@ -175,8 +173,13 @@ final class AppModel: ObservableObject {
     }
 
     func remove(_ device: UPSDevice) {
+        do {
+            try settings.remove(id: device.id)
+        } catch {
+            NSAlert(error: error).runModal()
+            return
+        }
         monitor.forget(device)
-        settings.remove(id: device.id)
         monitor.restart()
         refreshSystemPowerSource()
     }
@@ -211,12 +214,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshSystemPowerSource() {
-        let name = primaryDevice?.displayName
-        systemUPS = SystemPowerSources.current().first { entry in
-            guard entry.isUPS else { return false }
-            guard let name else { return true }
-            return entry.name == name || entry.isNetworkTransport
-        }
+        systemUPS = settings.systemDevice.flatMap { monitor.publisher.systemUPS(named: $0.displayName) }
     }
 
     /// Shows the Dock icon while any window is on screen and hides it again
@@ -250,18 +248,23 @@ final class AppModel: ObservableObject {
         assistant = ConnectionAssistantModel(
             settings: settings,
             monitor: monitor,
-            publisher: publisher,
             discovery: discovery
         )
         shouldOpenAssistantWindow = true
     }
 
     func editConnection(_ device: UPSDevice) {
-        connectionEditor?.cancel()
-        connectionEditor = ConnectionEditorModel(device: settings.device(id: device.id) ?? device, settings: settings, onSave: { [weak self] in
-            self?.monitor.restart()
-            self?.refreshSystemPowerSource()
-        })
+        do {
+            let editor = try ConnectionEditorModel(device: settings.device(id: device.id) ?? device, settings: settings, onSave: { [weak self] in
+                self?.monitor.restart()
+                self?.refreshSystemPowerSource()
+            })
+            connectionEditor?.cancel()
+            connectionEditor = editor
+        } catch {
+            NSAlert(error: error).runModal()
+            return
+        }
         shouldOpenConnectionWindow = true
     }
 
@@ -319,7 +322,7 @@ final class AppModel: ObservableObject {
     /// What macOS itself currently reports, which is the honest answer to
     /// "is the integration actually working?".
     var systemUPSDescription: String {
-        guard let ups = SystemPowerSources.current().first(where: { $0.isUPS }) else {
+        guard let ups = SystemPowerSources.current().first(where: { $0.isUPS && $0.isPresent }) else {
             return "macOS does not currently see a UPS."
         }
         let capacity = ups.currentCapacity.map { "\($0)%" } ?? "unknown"
@@ -330,6 +333,8 @@ final class AppModel: ObservableObject {
     /// macOS are three different things, and the UI must not blur them.
     enum NativeIntegrationState: Equatable {
         case noUPSConfigured
+        case paused
+        case incompleteTelemetry
         case connecting
         /// The NUT server cannot be reached, or refused us.
         case disconnected(String)
@@ -345,13 +350,15 @@ final class AppModel: ObservableObject {
     }
 
     func nativeIntegrationState(for device: UPSDevice) -> NativeIntegrationState {
+        if monitor.isPaused { return .paused }
         switch monitor.state(for: device) {
         case .idle, .connecting:
             return .connecting
         case .failed(let message):
             return .disconnected(message)
-        case .online:
+        case .online(let reading):
             guard device.publishesToSystem, settings.preferences.publishPowerSource else { return .monitoringOnly }
+            guard PowerSourceSnapshot.hasRequiredTelemetry(reading) else { return .incompleteTelemetry }
             guard let entry = systemUPS, entry.isPresent, entry.name == device.displayName else {
                 return .monitoringOnly
             }

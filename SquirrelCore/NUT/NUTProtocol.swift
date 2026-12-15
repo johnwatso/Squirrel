@@ -70,6 +70,41 @@ public enum NUTProtocol {
     }
 }
 
+/// Bound both an unterminated line and a LIST that never ends. These are
+/// local resource limits shared by discovery and the persistent client.
+struct NUTResponseBuffer {
+    static let maxLineBytes = 64 * 1024
+    static let maxResponseBytes = 1024 * 1024
+    static let maxLines = 4096
+
+    private var bytes = Data()
+    private var received = 0
+    private var lines = 0
+
+    mutating func beginResponse() {
+        received = bytes.count
+        lines = 0
+    }
+
+    mutating func append(_ data: Data) throws {
+        guard data.count <= Self.maxResponseBytes - received else { throw NUTError.responseTooLarge }
+        received += data.count
+        bytes.append(data)
+    }
+
+    mutating func nextLine() throws -> String? {
+        let end = bytes.firstIndex(of: 0x0A) ?? bytes.endIndex
+        guard end - bytes.startIndex <= Self.maxLineBytes else { throw NUTError.responseTooLarge }
+        guard end != bytes.endIndex else { return nil }
+        guard lines < Self.maxLines else { throw NUTError.responseTooLarge }
+        lines += 1
+        var line = String(decoding: bytes[..<end], as: UTF8.self)
+        bytes.removeFirst(end - bytes.startIndex + 1)
+        if line.hasSuffix("\r") { line.removeLast() }
+        return line
+    }
+}
+
 /// An `ERR <TOKEN>` reply from upsd, plus the transport-level failures a client
 /// has to tell apart from them.
 public enum NUTError: Error, Equatable, Sendable {
@@ -102,6 +137,7 @@ public enum NUTError: Error, Equatable, Sendable {
     case notConnected
     case connectionFailed(String)
     case timedOut
+    case responseTooLarge
     case malformedResponse(String)
 
     public init?(errorLine line: String) {
@@ -145,7 +181,7 @@ public enum NUTError: Error, Equatable, Sendable {
     public var invalidatesReading: Bool {
         switch self {
         case .dataStale, .driverNotConnected, .unknownUPS, .notConnected,
-             .connectionFailed, .timedOut:
+             .connectionFailed, .timedOut, .responseTooLarge:
             return true
         default:
             return false
@@ -207,6 +243,8 @@ public extension NUTError {
             return "The NUT server reported an error: \(token)."
         case .notConnected:
             return "Not connected."
+        case .responseTooLarge:
+            return "The NUT server sent too much data in one response."
         case .timedOut:
             return "The server did not respond."
         case .malformedResponse:

@@ -35,7 +35,8 @@ public actor NUTClient {
     private let configuration: Configuration
     private let queue = DispatchQueue(label: "com.squirrel.nut-client")
     private var connection: NWConnection?
-    private var buffer = Data()
+    private var buffer = NUTResponseBuffer()
+    private var requestDeadline: DispatchTime = .distantFuture
     /// One request on the socket at a time. An actor runs other calls while
     /// one waits on the server, so without this an instant command sent
     /// mid-poll would read the poll's reply, and the poll the command's.
@@ -51,7 +52,13 @@ public actor NUTClient {
     // MARK: - Connection
 
     public func connect() async throws {
-        try await exclusively { try await open() }
+        try await exclusively {
+            do { try await open() }
+            catch {
+                abort()
+                throw error
+            }
+        }
     }
 
     private func open() async throws {
@@ -65,7 +72,6 @@ public actor NUTClient {
         self.connection = connection
 
         do {
-            let timeout = configuration.timeout
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let resumed = OneShot()
                 connection.stateUpdateHandler = { state in
@@ -88,7 +94,7 @@ public actor NUTClient {
                 }
                 connection.start(queue: queue)
                 // A server that never answers at all still gets an answer.
-                queue.asyncAfter(deadline: .now() + timeout) {
+                queue.asyncAfter(deadline: requestDeadline) {
                     resumed.resume { continuation.resume(throwing: NUTError.timedOut) }
                 }
             }
@@ -124,7 +130,7 @@ public actor NUTClient {
         }
         connection.cancel()
         self.connection = nil
-        buffer.removeAll()
+        buffer = NUTResponseBuffer()
     }
 
     /// Immediately discard a failed or cancelled transport. Do not send LOGOUT
@@ -132,7 +138,7 @@ public actor NUTClient {
     public func abort() {
         connection?.cancel()
         connection = nil
-        buffer.removeAll()
+        buffer = NUTResponseBuffer()
     }
 
     // MARK: - Queries
@@ -213,9 +219,8 @@ public actor NUTClient {
 
     // MARK: - Transport
 
-    /// Waits for any request already on the socket, then runs this one. Each
-    /// step under it has its own timeout, so a stuck server holds the queue
-    /// for at most that long.
+    /// Start one monotonic deadline after acquiring the socket. Receiving
+    /// another fragment or LIST row never gives the request extra time.
     private func exclusively<T>(_ request: () async throws -> T) async rethrows -> T {
         if requestInFlight {
             await withCheckedContinuation { queuedRequests.append($0) }
@@ -225,6 +230,7 @@ public actor NUTClient {
         defer {
             if queuedRequests.isEmpty { requestInFlight = false } else { queuedRequests.removeFirst().resume() }
         }
+        requestDeadline = .now() + configuration.timeout
         return try await request()
     }
 
@@ -260,6 +266,7 @@ public actor NUTClient {
 
     private func write(_ command: String) async throws {
         guard let connection else { throw NUTError.notConnected }
+        buffer.beginResponse()
         let data = Data((command + "\n").utf8)
         try await withTransportDeadline(on: connection) { (finish: @escaping @Sendable (Result<Void, Error>) -> Void) in
             connection.send(content: data, completion: .contentProcessed { error in
@@ -272,7 +279,7 @@ public actor NUTClient {
         }
     }
 
-    /// Runs one send or receive with the configured timeout. A server that
+    /// Runs one send or receive within the request deadline. A server that
     /// accepts the socket and then goes silent never completes either call,
     /// and without this the monitor's poll loop would wait on it forever
     /// instead of retrying. On any transport failure the socket is discarded,
@@ -281,12 +288,12 @@ public actor NUTClient {
         on connection: NWConnection,
         _ operation: @escaping (@escaping @Sendable (Result<T, Error>) -> Void) -> Void
     ) async throws -> T {
-        let timeout = configuration.timeout
         do {
+            guard DispatchTime.now() < requestDeadline else { throw NUTError.timedOut }
             return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
                 let resumed = OneShot()
                 operation { result in resumed.resume { continuation.resume(with: result) } }
-                queue.asyncAfter(deadline: .now() + timeout) {
+                queue.asyncAfter(deadline: requestDeadline) {
                     resumed.resume {
                         connection.cancel()
                         continuation.resume(throwing: NUTError.timedOut)
@@ -320,15 +327,17 @@ public actor NUTClient {
     }
 
     private func readLine() async throws -> String {
-        while true {
-            if let index = buffer.firstIndex(of: 0x0A) {
-                let lineData = buffer[buffer.startIndex..<index]
-                buffer.removeSubrange(buffer.startIndex...index)
-                var line = String(decoding: lineData, as: UTF8.self)
-                if line.hasSuffix("\r") { line.removeLast() }
-                return line
+        do {
+            while true {
+                guard DispatchTime.now() < requestDeadline else { throw NUTError.timedOut }
+                if let line = try buffer.nextLine() { return line }
+                let data = try await receive()
+                try buffer.append(data)
             }
-            buffer.append(try await receive())
+        } catch {
+            // Never reuse a stream in the middle of an abandoned response.
+            abort()
+            throw error
         }
     }
 

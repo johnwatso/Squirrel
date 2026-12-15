@@ -15,7 +15,6 @@ struct ConnectionAssistantView: View {
     private enum Field: Hashable { case host, port, username, password }
 
     @State private var findMode: FindMode = .automatic
-    @State private var selectedServerID: String?
     @FocusState private var focusedField: Field?
     /// The step on screen, which follows the model's a moment later so the
     /// outgoing step is redrawn with the right direction before it leaves.
@@ -24,7 +23,13 @@ struct ConnectionAssistantView: View {
     @State private var contentHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var discovery: NUTDiscoveryService { assistant.discovery }
+    @ObservedObject private var discovery: NUTDiscoveryService
+
+    init(assistant: ConnectionAssistantModel, onFinish: @escaping (UPSDevice?) -> Void) {
+        self.assistant = assistant
+        self.discovery = assistant.discovery
+        self.onFinish = onFinish
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -222,7 +227,7 @@ struct ConnectionAssistantView: View {
                     isSelected: findMode == .manual
                 ) {
                     findMode = .manual
-                    selectedServerID = nil
+                    assistant.selectedServerID = nil
                 }
             }
             .assistantGroup()
@@ -231,7 +236,7 @@ struct ConnectionAssistantView: View {
                 AssistantNoticeBox(
                     kind: .warning,
                     title: "Squirrel can't search your local network",
-                    detail: "Turn Squirrel on under Privacy & Security → Local Network in System Settings, or enter the server address manually."
+                    detail: "Allow access in the macOS prompt. If access is off, turn Squirrel on under Privacy & Security → Local Network in System Settings."
                 )
             }
 
@@ -241,22 +246,29 @@ struct ConnectionAssistantView: View {
         }
         .task { discovery.startIfNeeded() }
         .onAppear(perform: preselectOnlyServer)
-        .onChange(of: discovery.servers.count) { _ in preselectOnlyServer() }
+        .onChange(of: discovery.servers.map(\.id)) { ids in
+            if let selected = assistant.selectedServerID, !ids.contains(selected) {
+                assistant.selectedServerID = nil
+            }
+            preselectOnlyServer()
+        }
     }
 
     /// One server found, and not one Squirrel already has: choose it, so
     /// Continue works straight away.
     private func preselectOnlyServer() {
-        guard findMode == .automatic, selectedServerID == nil, discovery.servers.count == 1,
+        guard findMode == .automatic, assistant.selectedServerID == nil, discovery.servers.count == 1,
               let server = discovery.servers.first, !server.deniedAccess, !assistant.isAlreadyAdded(server)
         else { return }
-        selectedServerID = server.id
+        assistant.selectedServerID = server.id
     }
 
     private var discoveryDetail: String? {
         switch discovery.state {
         case .idle:
             return nil
+        case .waitingForNetwork:
+            return "Waiting for local network access…"
         case .scanning(let fraction):
             return "Searching for NUT servers… \(Int(fraction * 100))%"
         case .finished:
@@ -272,7 +284,10 @@ struct ConnectionAssistantView: View {
     private var discoveryResults: some View {
         if discovery.servers.isEmpty {
             HStack(spacing: 8) {
-                if discovery.state.isScanning {
+                if case .waitingForNetwork = discovery.state {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for local network access…")
+                } else if discovery.state.isScanning {
                     ProgressView().controlSize(.small)
                     Text("Looking for NUT servers on your network…")
                 } else if case .unavailable = discovery.state {
@@ -303,7 +318,7 @@ struct ConnectionAssistantView: View {
 
     private func serverRow(_ server: DiscoveredNUTServer) -> some View {
         Button {
-            selectedServerID = server.id
+            assistant.selectedServerID = server.id
             findMode = .automatic
         } label: {
             HStack(spacing: 10) {
@@ -312,7 +327,7 @@ struct ConnectionAssistantView: View {
                 } else {
                     AssistantSymbolTile(
                         symbol: "server.rack",
-                        tint: selectedServerID == server.id ? .accentColor : .secondary,
+                        tint: assistant.selectedServerID == server.id ? .accentColor : .secondary,
                         size: 28
                     )
                 }
@@ -339,9 +354,9 @@ struct ConnectionAssistantView: View {
                 }
                 // A selection mark, not a chevron: choosing a row selects it,
                 // it doesn't open anything.
-                Image(systemName: selectedServerID == server.id ? "checkmark.circle.fill" : "circle")
+                Image(systemName: assistant.selectedServerID == server.id ? "checkmark.circle.fill" : "circle")
                     .font(.body)
-                    .foregroundStyle(selectedServerID == server.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .foregroundStyle(assistant.selectedServerID == server.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 10)
@@ -349,7 +364,7 @@ struct ConnectionAssistantView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(selectedServerID == server.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(assistant.selectedServerID == server.id ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint("NUT server at \(server.address)")
     }
 
@@ -448,6 +463,7 @@ struct ConnectionAssistantView: View {
             .formStyle(.grouped)
             .scrollDisabled(true)
             .scrollContentBackground(.hidden)
+            .disabled(assistant.isValidating)
             .frame(height: formHeight)
             .padding(.horizontal, -20)
 
@@ -646,6 +662,15 @@ struct ConnectionAssistantView: View {
                     title: "Available in System Settings",
                     detail: "You can now configure your Mac's UPS shutdown settings directly in macOS."
                 )
+            }
+        case .monitoringOnly:
+            successStep(
+                kind: .positive,
+                symbol: "checkmark",
+                title: "Monitoring Your UPS",
+                subtitle: "Squirrel is reading this UPS. Your Mac’s power protection settings are unchanged."
+            ) {
+                AssistantNoticeBox(kind: .positive, title: "Monitoring only", detail: "Another UPS is selected for macOS. You can change the selection in the dashboard.")
             }
         case .connectedOnly(let explanation):
             successStep(
@@ -879,6 +904,10 @@ struct ConnectionAssistantView: View {
             Button("Done") { onFinish(assistant.connectedDevice) }
                 .assistantPrimaryButton()
                 .keyboardShortcut(.defaultAction)
+        case .monitoringOnly:
+            Button("Done") { onFinish(assistant.connectedDevice) }
+                .assistantPrimaryButton()
+                .keyboardShortcut(.defaultAction)
         case .connectedOnly:
             // Trying again can't help when sharing is simply switched off.
             if assistant.isSharingOff {
@@ -909,7 +938,7 @@ struct ConnectionAssistantView: View {
     }
 
     private var selectedServer: DiscoveredNUTServer? {
-        discovery.servers.first { $0.id == selectedServerID }
+        discovery.servers.first { $0.id == assistant.selectedServerID }
     }
 
     private func continueFromFind() async {

@@ -32,6 +32,7 @@ struct ConnectionStage: Identifiable, Equatable {
         case reachServer
         case authenticate
         case readUPS
+        case save
         case publish
         case verify
 
@@ -40,6 +41,7 @@ struct ConnectionStage: Identifiable, Equatable {
             case .reachServer: return "Connecting to the NUT server"
             case .authenticate: return "Authenticating"
             case .readUPS: return "Reading UPS information"
+            case .save: return "Saving the UPS connection"
             case .publish: return "Publishing the UPS to macOS"
             case .verify: return "Checking that macOS sees it"
             }
@@ -78,19 +80,21 @@ final class ConnectionAssistantModel: ObservableObject {
         case finished
     }
 
-    /// What the assistant ended up achieving. These are three different
-    /// things and the last screen says which one happened.
+    /// Distinguish intentional monitoring from an unsuccessful publication.
     enum Outcome: Equatable {
         /// Reading the UPS and macOS has accepted it as a power source.
         case published
         /// Reading the UPS, but macOS is not treating it as a power source.
         case connectedOnly(String)
+        /// Another UPS already supplies this Mac's power source.
+        case monitoringOnly
         case failed(String)
     }
 
     @Published var step: Step
-    @Published var host = ""
-    @Published var port = String(NUTProtocol.defaultPort)
+    @Published var selectedServerID: String?
+    @Published var host = "" { didSet { if host != oldValue { resetEndpoint() } } }
+    @Published var port = String(NUTProtocol.defaultPort) { didSet { if port != oldValue { resetEndpoint() } } }
     @Published var username = ""
     @Published var password = ""
     @Published var showsAuthentication = false
@@ -123,12 +127,8 @@ final class ConnectionAssistantModel: ObservableObject {
     let discovery: NUTDiscoveryService
     private let settings: SettingsStore
     private let monitor: UPSMonitor
-    private let publisher: PowerSourcePublisher
+    private var publisher: any PowerSourcePublishing { monitor.publisher }
     private let log = Logger(subsystem: "io.github.johnwatso.Squirrel", category: "Assistant")
-
-    /// The device being reconfigured, so an edit updates it instead of adding
-    /// a second copy of the same UPS.
-    private let editingDeviceID: UUID?
 
     /// How long macOS gets to accept and then report the power source. Both
     /// are polls of real state, never a timer standing in for one.
@@ -138,44 +138,30 @@ final class ConnectionAssistantModel: ObservableObject {
     init(
         settings: SettingsStore,
         monitor: UPSMonitor,
-        publisher: PowerSourcePublisher,
-        discovery: NUTDiscoveryService,
-        editing device: UPSDevice? = nil
+        discovery: NUTDiscoveryService
     ) {
         self.settings = settings
         self.monitor = monitor
-        self.publisher = publisher
         self.discovery = discovery
-        self.editingDeviceID = device?.id
-
-        if let device {
-            // Reconfiguring a UPS starts from what it is set to now.
-            _step = Published(initialValue: .manual)
-            _host = Published(initialValue: device.host)
-            _port = Published(initialValue: String(device.port))
-            _username = Published(initialValue: device.username ?? "")
-            _password = Published(initialValue: settings.password(for: device) ?? "")
-            _showsAuthentication = Published(initialValue: device.username?.isEmpty == false)
-            _showsAdvanced = Published(initialValue: device.port != NUTProtocol.defaultPort)
-            // Reconnecting keeps the name the UPS already has.
-            _proposedName = Published(initialValue: device.displayName)
-            nameEdited = true
-        } else {
-            // The welcome introduces Squirrel, so only a first setup sees it.
-            // Adding another UPS goes straight to finding it.
-            startsAtWelcome = settings.devices.isEmpty
-            _step = Published(initialValue: startsAtWelcome ? .welcome : .find)
-        }
+        startsAtWelcome = settings.devices.isEmpty
+        _step = Published(initialValue: startsAtWelcome ? .welcome : .find)
     }
 
-    var isEditing: Bool { editingDeviceID != nil }
+    private func resetEndpoint() {
+        username = ""
+        password = ""
+        showsAuthentication = false
+        serverKind = nil
+        serverHostName = nil
+        isRefusedByServer = false
+        validationError = nil
+        candidates = []
+        selectedUPSName = nil
+    }
 
     private var startsAtWelcome = false
 
-    /// The window's title: setting Squirrel up, adding to it, or changing
-    /// a UPS it already has.
     var windowTitle: String {
-        if isEditing { return "Change UPS" }
         return startsAtWelcome ? "Set Up Squirrel" : "Add a UPS"
     }
 
@@ -212,6 +198,7 @@ final class ConnectionAssistantModel: ObservableObject {
     /// Live telemetry for the finished screen, preferring what the monitor is
     /// reading now over the reading captured while connecting. Never a stand-in.
     var summaryReading: UPSReading? {
+        guard !monitor.isPaused else { return nil }
         if let device = connectedDevice, let live = monitor.state(for: device).reading {
             return live
         }
@@ -240,8 +227,7 @@ final class ConnectionAssistantModel: ObservableObject {
     // MARK: - Already added
 
     /// The configured UPS this candidate already is, when connecting would
-    /// update it rather than add a second one. Never the UPS being edited:
-    /// reconnecting that one is the point.
+    /// update it rather than add a second one.
     func existingDevice(for candidate: UPSCandidate) -> UPSDevice? {
         guard let port = UInt16(port.trimmingCharacters(in: .whitespaces)) else { return nil }
         return existingDevice(host: host.trimmingCharacters(in: .whitespaces), port: port, upsName: candidate.name)
@@ -256,7 +242,7 @@ final class ConnectionAssistantModel: ObservableObject {
 
     private func existingDevice(host: String, port: UInt16, upsName: String) -> UPSDevice? {
         settings.devices.first {
-            $0.id != editingDeviceID && $0.host.caseInsensitiveCompare(host) == .orderedSame
+            $0.host.caseInsensitiveCompare(host) == .orderedSame
                 && $0.port == port && $0.upsName == upsName
         }
     }
@@ -303,10 +289,9 @@ final class ConnectionAssistantModel: ObservableObject {
             discovery.stop()
             step = .welcome
         case .manual:
-            guard !isEditing else { return }
             step = .find
         case .select:
-            step = isEditing ? .manual : serverSource
+            step = serverSource
         default:
             break
         }
@@ -315,8 +300,7 @@ final class ConnectionAssistantModel: ObservableObject {
     var canGoBack: Bool {
         switch step {
         case .find: return startsAtWelcome
-        case .manual: return !isEditing
-        case .select: return true
+        case .manual, .select: return true
         default: return false
         }
     }
@@ -352,7 +336,7 @@ final class ConnectionAssistantModel: ObservableObject {
     /// Connects, proves the server speaks NUT, and lists the UPS devices it
     /// serves together with a live reading for each.
     func enumerateServer() async {
-        guard let configuration = currentConfiguration() else { return }
+        guard !isValidating, let configuration = currentConfiguration() else { return }
         isValidating = true
         validationError = nil
         isRefusedByServer = false
@@ -372,7 +356,7 @@ final class ConnectionAssistantModel: ObservableObject {
             guard !devices.isEmpty else {
                 await client.disconnect()
                 validationError = "That server is running NUT, but it isn't serving any UPS devices."
-                step = recoveryStep
+                step = serverSource
                 return
             }
 
@@ -423,13 +407,7 @@ final class ConnectionAssistantModel: ObservableObject {
         default:
             break
         }
-        step = recoveryStep
-    }
-
-    /// Where an error that needs no typing sends people: back to the search
-    /// results if that's where the server came from, where the notice shows.
-    private var recoveryStep: Step {
-        isEditing ? .manual : serverSource
+        step = serverSource
     }
 
     /// The configuration the fields currently describe, or nil with the reason
@@ -457,7 +435,7 @@ final class ConnectionAssistantModel: ObservableObject {
 
     /// Runs the real connection sequence, one visible stage per real operation.
     func connect() async {
-        guard let candidate = selectedCandidate, let configuration = currentConfiguration() else { return }
+        guard !isConnecting, let candidate = selectedCandidate, let configuration = currentConfiguration() else { return }
 
         step = .connecting
         outcome = nil
@@ -513,8 +491,34 @@ final class ConnectionAssistantModel: ObservableObject {
 
         // 4. Save it and hand it to macOS.
         let device = makeDevice(for: candidate, configuration: configuration, reading: reading)
-        persist(device, password: configuration.password)
+        mark(.save, .running)
+        let isNew = settings.device(id: device.id) == nil
+        do {
+            try settings.saveConnection(device, password: configuration.password)
+        } catch {
+            finish(failing: .save, with: error)
+            return
+        }
+        mark(.save, .succeeded)
         connectedDevice = device
+
+        // Start polling independently of whether this UPS can be shared.
+        // Adding a second device must not interrupt the first one's socket.
+        if monitor.isPaused {
+            monitor.resume()
+        } else if isNew {
+            monitor.start()
+        } else {
+            monitor.restart()
+        }
+
+        guard device.publishesToSystem else {
+            mark(.publish, .skipped("Another UPS is selected"))
+            mark(.verify, .skipped("Monitoring only"))
+            outcome = .monitoringOnly
+            step = .finished
+            return
+        }
 
         mark(.publish, .running)
         guard settings.preferences.publishPowerSource else {
@@ -536,10 +540,18 @@ final class ConnectionAssistantModel: ObservableObject {
             return
         }
 
-        if monitor.isPaused { monitor.resume() }
-        monitor.restart()
+        guard PowerSourceSnapshot.hasRequiredTelemetry(reading) else {
+            mark(.publish, .skipped("Incomplete UPS reading"))
+            mark(.verify, .skipped("Waiting for a complete reading"))
+            outcome = .connectedOnly("Squirrel will share this UPS when it reports both a power state and a valid battery percentage.")
+            step = .finished
+            return
+        }
 
-        guard await waitUntil(timeout: publishTimeout, condition: { await self.publisher.isPublishing }) else {
+        guard await waitUntil(timeout: publishTimeout, condition: {
+            guard let snapshot = await self.publisher.publishedSnapshot else { return false }
+            return snapshot.name == device.displayName && snapshot.isPresent
+        }) else {
             mark(.publish, .failed("macOS did not accept the power source."))
             mark(.verify, .skipped("Nothing to check"))
             outcome = .connectedOnly(
@@ -553,7 +565,7 @@ final class ConnectionAssistantModel: ObservableObject {
         // 5. Ask macOS what it can see, rather than claiming it worked.
         mark(.verify, .running)
         let name = device.displayName
-        guard await waitUntil(timeout: verifyTimeout, condition: { SystemPowerSources.isPublishedUPSVisible(named: name) }) else {
+        guard await waitUntil(timeout: verifyTimeout, condition: { self.monitor.publisher.systemUPS(named: name) != nil }) else {
             mark(.verify, .failed("macOS isn't reporting the UPS yet."))
             outcome = .connectedOnly(
                 "Squirrel published the UPS, but macOS isn't reporting it yet. Squirrel keeps trying in the background; if it doesn't appear, check that no other UPS software is running."
@@ -586,7 +598,7 @@ final class ConnectionAssistantModel: ObservableObject {
     func returnToSelection() {
         outcome = nil
         stages = []
-        step = candidates.isEmpty ? recoveryStep : .select
+        step = candidates.isEmpty ? serverSource : .select
     }
 
     // MARK: - Saving
@@ -599,11 +611,7 @@ final class ConnectionAssistantModel: ObservableObject {
         // Reconnecting a UPS that is already configured updates it rather
         // than adding a second copy — two entries polling one server is a
         // configuration that can only fight with itself.
-        let existing = editingDeviceID.flatMap { settings.device(id: $0) }
-            ?? settings.devices.first {
-                $0.host.caseInsensitiveCompare(configuration.host) == .orderedSame
-                    && $0.port == configuration.port && $0.upsName == candidate.name
-            }
+        let existing = existingDevice(host: configuration.host, port: configuration.port, upsName: candidate.name)
         var device = UPSDevice(
             id: existing?.id ?? settings.historyIDForNewDevice(
                 host: configuration.host, port: configuration.port, upsName: candidate.name
@@ -627,17 +635,6 @@ final class ConnectionAssistantModel: ObservableObject {
         let typed = proposedName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !typed.isEmpty { return typed }
         return existing?.displayName ?? UPSNaming.suggestedName(for: reading) ?? candidate.title
-    }
-
-    private func persist(_ device: UPSDevice, password: String?) {
-        // An edit can move the UPS to another server, which changes the
-        // Keychain account; drop the old entry rather than orphaning it.
-        if let existing = settings.device(id: device.id),
-           existing.keychainAccount != device.keychainAccount {
-            settings.credentialStore.setPassword(nil, forAccount: existing.keychainAccount)
-        }
-        settings.credentialStore.setPassword(password, forAccount: device.keychainAccount)
-        settings.upsert(device)
     }
 
     // MARK: - Stage plumbing

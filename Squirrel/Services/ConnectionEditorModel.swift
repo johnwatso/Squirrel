@@ -12,8 +12,8 @@ final class ConnectionEditorModel: ObservableObject, Identifiable {
     // Only a real change invalidates a test. Disabling a focused text field
     // writes its unchanged value back, which would otherwise discard the
     // result of the test that disabled it.
-    @Published var host: String { didSet { if host != oldValue { invalidateTest() } } }
-    @Published var port: String { didSet { if port != oldValue { invalidateTest() } } }
+    @Published var host: String { didSet { if host != oldValue { resetEndpoint() } } }
+    @Published var port: String { didSet { if port != oldValue { resetEndpoint() } } }
     @Published var username: String { didSet { if username != oldValue { invalidateTest() } } }
     @Published var password: String { didSet { if password != oldValue { invalidateTest() } } }
     @Published var showsAuthentication: Bool
@@ -31,12 +31,12 @@ final class ConnectionEditorModel: ObservableObject, Identifiable {
     private var revision = 0
     private var isCancelled = false
 
-    init(device: UPSDevice, settings: SettingsStore, probe: Probe? = nil, onSave: @escaping () -> Void = {}) {
+    init(device: UPSDevice, settings: SettingsStore, probe: Probe? = nil, onSave: @escaping () -> Void = {}) throws {
         self.device = device
         self.settings = settings
         self.probe = probe ?? Self.probeServer
         self.onSave = onSave
-        let password = settings.password(for: device) ?? ""
+        let password = try settings.password(for: device) ?? ""
         originalPassword = password
         host = device.host
         port = String(device.port)
@@ -120,9 +120,16 @@ final class ConnectionEditorModel: ObservableObject, Identifiable {
             error = "This UPS was removed. Close this window and select another UPS."
             return false
         }
+        let savedPassword: String
+        do {
+            savedPassword = try settings.password(for: current) ?? ""
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
         guard current.host == device.host, current.port == device.port,
               current.upsName == device.upsName, current.username == device.username,
-              (settings.password(for: current) ?? "") == originalPassword else {
+              savedPassword == originalPassword else {
             error = "This connection changed while you were editing it. Close and reopen Connection to load the latest settings."
             return false
         }
@@ -133,16 +140,15 @@ final class ConnectionEditorModel: ObservableObject, Identifiable {
             error = "That UPS is already configured in Squirrel. Choose it in the sidebar instead."
             return false
         }
-        let oldAccount = current.keychainAccount
         current.host = configuration.host
         current.port = configuration.port
         current.upsName = upsName
         current.username = configuration.username
-        settings.credentialStore.setPassword(configuration.password, forAccount: current.keychainAccount)
-        settings.upsert(current)
-        if oldAccount != current.keychainAccount,
-           !settings.devices.contains(where: { $0.keychainAccount == oldAccount }) {
-            settings.credentialStore.setPassword(nil, forAccount: oldAccount)
+        do {
+            try settings.saveConnection(current, password: configuration.password)
+        } catch {
+            self.error = error.localizedDescription
+            return false
         }
         onSave()
         return true
@@ -151,6 +157,12 @@ final class ConnectionEditorModel: ObservableObject, Identifiable {
     func cancel() {
         isCancelled = true
         revision += 1
+    }
+
+    private func resetEndpoint() {
+        username = ""
+        password = ""
+        invalidateTest()
     }
 
     private func invalidateTest() {

@@ -117,6 +117,7 @@ enum MenuBarPresentation {
         switch state {
         case .online(let reading):
             if reading.status.isCritical { return "exclamationmark.triangle.fill" }
+            guard reading.status.hasKnownPowerState else { return "questionmark.circle" }
             guard reading.status.isRunningOnBattery else { return "bolt.fill" }
             return batterySymbol(forCharge: reading.batteryCharge)
         case .failed:

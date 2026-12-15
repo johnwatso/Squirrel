@@ -368,7 +368,7 @@ private final class ProbeSession: @unchecked Sendable {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "io.github.johnwatso.Squirrel.discovery-probe")
     private let lock = NSLock()
-    private var buffer = Data()
+    private var buffer = NUTResponseBuffer()
 
     init(connection: NWConnection) {
         self.connection = connection
@@ -408,35 +408,21 @@ private final class ProbeSession: @unchecked Sendable {
     }
 
     func readLine(before deadline: Date) async -> String? {
-        while true {
-            if let line = bufferedLine() { return line }
-            let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 0 else { return nil }
-            let received = await race(timeout: remaining) { await self.receive() } ?? nil
-            guard let data = received, !data.isEmpty else { return nil }
-            append(data)
+        do {
+            while deadline.timeIntervalSinceNow > 0 {
+                if let line = try lock.withLock({ try buffer.nextLine() }) { return line }
+                let received = await race(timeout: deadline.timeIntervalSinceNow) { await self.receive() } ?? nil
+                guard let data = received, !data.isEmpty else { return nil }
+                try lock.withLock { try buffer.append(data) }
+            }
+        } catch {
+            cancel()
         }
+        return nil
     }
 
     func cancel() {
         connection.cancel()
-    }
-
-    private func append(_ data: Data) {
-        lock.lock()
-        defer { lock.unlock() }
-        buffer.append(data)
-    }
-
-    private func bufferedLine() -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let index = buffer.firstIndex(of: 0x0A) else { return nil }
-        let lineData = buffer[buffer.startIndex..<index]
-        buffer.removeSubrange(buffer.startIndex...index)
-        var line = String(decoding: lineData, as: UTF8.self)
-        if line.hasSuffix("\r") { line.removeLast() }
-        return line
     }
 
     private func receive() async -> Data? {

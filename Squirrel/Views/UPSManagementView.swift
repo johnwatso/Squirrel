@@ -98,6 +98,7 @@ struct UPSManagementView: View {
                         appModel.refreshPowerProfileAdvice()
                         appModel.powerSchedule.refresh()
                     }
+                    .disabled(monitor.isPaused)
                     if let device = selectedDevice { deviceActions(for: device) }
                 } label: {
                     Label("Actions", systemImage: "ellipsis.circle")

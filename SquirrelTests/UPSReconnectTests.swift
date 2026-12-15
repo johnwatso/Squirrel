@@ -168,8 +168,11 @@ private struct NoCredentials: CredentialStoring {
 /// supplies one reading and then closes, never answers at all, or answers
 /// readings late and everything else at once; later sockets supply a
 /// distinct recovered value. Or every socket closes after one reading.
-private final class DroppingNUTServer: @unchecked Sendable {
-    enum FirstConnection { case dropsAfterOneReading, silent, slowReadings, everyConnectionDrops }
+final class DroppingNUTServer: @unchecked Sendable {
+    enum FirstConnection {
+        case dropsAfterOneReading, silent, slowReadings, everyConnectionDrops
+        case onBattery, normal, oversized, trickle
+    }
 
     let listener: NWListener
     let firstConnection: FirstConnection
@@ -179,7 +182,9 @@ private final class DroppingNUTServer: @unchecked Sendable {
 
     init(firstConnection: FirstConnection) throws {
         self.firstConnection = firstConnection
-        listener = try NWListener(using: .tcp, on: .any)
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        listener = try NWListener(using: parameters, on: .any)
     }
 
     func start() async throws -> UInt16 {
@@ -198,10 +203,8 @@ private final class DroppingNUTServer: @unchecked Sendable {
             }
             listener.newConnectionHandler = { [self] connection in
                 let first = peers.isEmpty
-                let peer = Peer(connection: connection, queue: queue,
-                                drops: (first && firstConnection == .dropsAfterOneReading) || firstConnection == .everyConnectionDrops,
-                                silent: first && firstConnection == .silent,
-                                slowReadings: first && firstConnection == .slowReadings)
+                let repeatMode = firstConnection == .everyConnectionDrops || firstConnection == .onBattery
+                let peer = Peer(connection: connection, queue: queue, mode: first || repeatMode ? firstConnection : .normal)
                 peers.append(peer)
                 peer.start()
             }
@@ -222,36 +225,47 @@ private final class DroppingNUTServer: @unchecked Sendable {
     private final class Peer: @unchecked Sendable {
         let connection: NWConnection
         let queue: DispatchQueue
-        let drops: Bool
-        let silent: Bool
-        let slowReadings: Bool
+        let mode: FirstConnection
         var buffer = ""
         var readings = 0
-        init(connection: NWConnection, queue: DispatchQueue, drops: Bool, silent: Bool, slowReadings: Bool) {
+        init(connection: NWConnection, queue: DispatchQueue, mode: FirstConnection) {
             self.connection = connection
             self.queue = queue
-            self.drops = drops
-            self.silent = silent
-            self.slowReadings = slowReadings
+            self.mode = mode
         }
         func start() { connection.start(queue: queue); receive() }
         func receive() {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [self] data, _, complete, error in
                 guard error == nil, !complete, let data else { return }
                 // Holds the socket open and reads, but never replies.
-                if silent { receive(); return }
+                if mode == .silent { receive(); return }
                 buffer += String(decoding: data, as: UTF8.self)
                 while let end = buffer.firstIndex(of: "\n") {
                     let command = String(buffer[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
                     buffer.removeSubrange(...end)
+                    let drops = mode == .dropsAfterOneReading || mode == .everyConnectionDrops
+                    let slowReadings = mode == .slowReadings
                     if command == "LIST VAR rack", drops, readings > 0 {
                         connection.cancel()
                         return
                     }
                     let reply: String
-                    if command == "LIST VAR rack" {
+                    if command == "LIST UPS" {
+                        reply = "BEGIN LIST UPS\nUPS rack Unavailable\nEND LIST UPS\n"
+                    } else if command == "LIST VAR rack", mode == .oversized {
+                        reply = "BEGIN LIST VAR rack\n" + String(repeating: "A", count: 70_000)
+                    } else if command == "LIST VAR rack", mode == .trickle {
+                        let rows = ["BEGIN LIST VAR rack", "VAR rack ups.status OL", "VAR rack battery.charge 42", "END LIST VAR rack"]
+                        for (index, row) in rows.enumerated() {
+                            queue.asyncAfter(deadline: .now() + 0.2 * Double(index)) { [connection] in
+                                connection.send(content: Data((row + "\n").utf8), completion: .contentProcessed { _ in })
+                            }
+                        }
+                        continue
+                    } else if command == "LIST VAR rack" {
                         readings += 1
-                        reply = "BEGIN LIST VAR rack\nVAR rack ups.status \"OL\"\nVAR rack battery.charge \"\(drops || slowReadings ? 100 : 42)\"\nEND LIST VAR rack\n"
+                        let status = mode == .onBattery ? "OB" : "OL"
+                        reply = "BEGIN LIST VAR rack\nVAR rack ups.status \"\(status)\"\nVAR rack battery.charge \"\(drops || slowReadings ? 100 : 42)\"\nEND LIST VAR rack\n"
                     } else if command == "LIST CMD rack" {
                         reply = "BEGIN LIST CMD rack\nEND LIST CMD rack\n"
                     } else {

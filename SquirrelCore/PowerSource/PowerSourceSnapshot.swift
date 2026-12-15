@@ -89,6 +89,13 @@ public struct PowerSourceSnapshot: Equatable, Sendable {
         )
     }
 
+    /// IOKit requires a numeric capacity. Without it or a known power state,
+    /// monitoring can continue, but this UPS cannot be published as present.
+    public static func hasRequiredTelemetry(_ reading: UPSReading) -> Bool {
+        guard let charge = reading.batteryCharge else { return false }
+        return (0...100).contains(charge) && reading.status.hasKnownPowerState
+    }
+
     /// Translates a NUT reading into what macOS should believe.
     ///
     /// - Parameter maxAge: a reading older than this is not trusted, and the
@@ -100,15 +107,16 @@ public struct PowerSourceSnapshot: Equatable, Sendable {
         now: Date = Date()
     ) -> PowerSourceSnapshot {
         let name = displayName ?? reading.model ?? reading.upsName
-        guard reading.isFresh(asOf: now, maxAge: maxAge) else {
+        guard reading.isFresh(asOf: now, maxAge: maxAge),
+              hasRequiredTelemetry(reading), let charge = reading.batteryCharge else {
             return .unavailable(name: name)
         }
         return PowerSourceSnapshot(
             name: name,
             state: reading.status.isRunningOnBattery ? .batteryPower : .acPower,
-            currentCapacity: reading.batteryCharge ?? 100,
+            currentCapacity: charge,
             maxCapacity: 100,
-            timeToEmptyMinutes: reading.batteryRuntime.map { max(0, $0 / 60) },
+            timeToEmptyMinutes: reading.batteryRuntime.flatMap { $0 >= 0 ? $0 / 60 : nil },
             isPresent: true,
             isCharging: reading.status.contains(.charging),
             internalFailure: reading.status.contains(.replaceBattery)

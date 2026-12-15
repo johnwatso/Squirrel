@@ -205,6 +205,10 @@ private struct PowerSettingsView: View {
         switch appModel.nativeIntegrationState {
         case .published:
             return ("macOS is receiving this UPS", "checkmark.circle.fill", .green)
+        case .paused:
+            return ("Monitoring paused", "pause.circle", .secondary)
+        case .incompleteTelemetry:
+            return ("Missing UPS status or charge", "exclamationmark.circle", .orange)
         case .monitoringOnly:
             return ("Monitoring only", "exclamationmark.circle.fill", .orange)
         case .disconnected:

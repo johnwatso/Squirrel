@@ -1,5 +1,5 @@
 import XCTest
-import SquirrelCore
+@testable import SquirrelCore
 
 final class NUTTokenizerTests: XCTestCase {
     func testTokenizesASimpleVariableLine() {
@@ -75,5 +75,31 @@ final class NUTErrorTests: XCTestCase {
         XCTAssertTrue(NUTError.timedOut.invalidatesReading)
         XCTAssertFalse(NUTError.commandNotSupported.invalidatesReading)
         XCTAssertFalse(NUTError.readOnly.invalidatesReading)
+    }
+}
+
+final class NUTResponseBufferTests: XCTestCase {
+    func testSplitCRLFAndMultipleLines() throws {
+        var buffer = NUTResponseBuffer()
+        try buffer.append(Data("one\r".utf8))
+        XCTAssertNil(try buffer.nextLine())
+        try buffer.append(Data("\ntwo\n".utf8))
+        XCTAssertEqual(try buffer.nextLine(), "one")
+        XCTAssertEqual(try buffer.nextLine(), "two")
+        XCTAssertNil(try buffer.nextLine())
+    }
+
+    func testBoundsAlsoApplyToAlreadyConsumedRows() throws {
+        var buffer = NUTResponseBuffer()
+        let row = Data(repeating: 65, count: 1023) + Data([10])
+        for _ in 0..<(NUTResponseBuffer.maxResponseBytes / row.count) {
+            try buffer.append(row)
+            XCTAssertNotNil(try buffer.nextLine())
+        }
+        XCTAssertThrowsError(try buffer.append(row))
+        buffer.beginResponse()
+        try buffer.append(Data(repeating: 10, count: NUTResponseBuffer.maxLines + 1))
+        for _ in 0..<NUTResponseBuffer.maxLines { XCTAssertEqual(try buffer.nextLine(), "") }
+        XCTAssertThrowsError(try buffer.nextLine())
     }
 }

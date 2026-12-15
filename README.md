@@ -53,6 +53,7 @@ Squirrel polls the NUT server and publishes the selected UPS to macOS as a power
 
 A few things to know:
 
+- Sharing with macOS requires a known power state and a valid battery percentage. If either is missing, Squirrel keeps monitoring and marks the UPS unavailable to macOS until both return.
 - Squirrel must keep running. Quitting or pausing it removes the UPS from macOS.
 - The IOKit functions it uses ship in macOS but aren't in the public headers. If a future macOS stops accepting them, Squirrel falls back to monitoring and says so.
 - The NUT connection is plain TCP. Use it on a trusted network.
@@ -60,7 +61,7 @@ A few things to know:
 
 ## Releases
 
-[GitHub Releases](https://github.com/johnwatso/Squirrel/releases) contain stable, signed builds. The `main` branch may include unreleased work.
+[GitHub Releases](https://github.com/johnwatso/Squirrel/releases) contain stable, signed builds. See the [release notes](CHANGELOG.md) for changes in each version. The `main` branch may include unreleased work.
 
 ## Licence
 

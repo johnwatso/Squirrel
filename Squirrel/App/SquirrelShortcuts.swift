@@ -199,6 +199,7 @@ struct SquirrelAppShortcuts: AppShortcutsProvider {
 enum SquirrelIntentError: LocalizedError {
     case appUnavailable
     case noUPSConfigured
+    case paused
     case noReading
     case upsNotFound
     case noRuntime
@@ -207,6 +208,7 @@ enum SquirrelIntentError: LocalizedError {
         switch self {
         case .appUnavailable: "Open Squirrel once before running this shortcut."
         case .noUPSConfigured: "No UPS is configured in Squirrel yet."
+        case .paused: "Monitoring is paused. Resume Squirrel to get a current reading."
         case .noReading: "Squirrel has not read the UPS yet."
         case .upsNotFound: "That UPS is no longer set up in Squirrel."
         case .noRuntime: "This UPS does not report its runtime."
@@ -242,7 +244,9 @@ enum SquirrelIntentBridge {
 
     private static func currentReading(for id: UUID?) throws -> (UPSDevice, UPSReading) {
         let (appModel, device) = try resolve(id)
-        guard let reading = appModel.monitor.state(for: device).reading else {
+        guard !appModel.monitor.isPaused else { throw SquirrelIntentError.paused }
+        guard let reading = appModel.monitor.state(for: device).reading,
+              reading.isFresh(maxAge: appModel.settings.preferences.readingMaxAge) else {
             throw SquirrelIntentError.noReading
         }
         return (device, reading)
@@ -251,12 +255,14 @@ enum SquirrelIntentBridge {
     static func statusSummary(for id: UUID? = nil) throws -> String {
         let (device, reading) = try currentReading(for: id)
         let charge = reading.batteryCharge.map { "\($0)%" } ?? "unknown charge"
+        guard reading.status.hasKnownPowerState else { throw SquirrelIntentError.noReading }
         let state = reading.status.isRunningOnBattery ? "on battery" : "on line power"
         return "\(device.displayName) is \(state) at \(charge)."
     }
 
     static func isOnBattery(for id: UUID? = nil) throws -> (name: String, onBattery: Bool) {
         let (device, reading) = try currentReading(for: id)
+        guard reading.status.hasKnownPowerState else { throw SquirrelIntentError.noReading }
         return (device.displayName, reading.status.isRunningOnBattery)
     }
 
@@ -286,6 +292,7 @@ enum SquirrelIntentBridge {
 
     static func refresh() throws -> String {
         let (appModel, _) = try resolve()
+        guard !appModel.monitor.isPaused else { throw SquirrelIntentError.paused }
         appModel.monitor.restart()
         appModel.refreshPowerProfileAdvice()
         return "Squirrel is polling the UPS now."

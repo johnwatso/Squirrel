@@ -59,6 +59,7 @@
 		C25EC77BB11617C683128BEA /* NUTServerKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97BE1B75986770D1EBDF528B /* NUTServerKind.swift */; };
 		C8843EC5019EF7406D95F59E /* NUTDiscoveryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC24BDAC612F307AA6C14568 /* NUTDiscoveryService.swift */; };
 		C9B45DA3E0F814097396177F /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 750BE9F326E536232F7B0532 /* main.swift */; };
+		CD2F5C8E43F002670D1563E2 /* ReliabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60F295A2C5B741BB049B4939 /* ReliabilityTests.swift */; };
 		D49485D2DBF13703CA233603 /* PowerProfileAdvisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9525FA44434DCD2C1BE6987 /* PowerProfileAdvisor.swift */; };
 		D6AD9A3409BABB1B46113BD5 /* MenuBarPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 056CED33FD01B6BED72CAFD0 /* MenuBarPresentationTests.swift */; };
 		E194C76A2038027E7D4B1FED /* UPSStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3850DF68D4553DE34405811B /* UPSStatusTests.swift */; };
@@ -153,6 +154,7 @@
 		590DAD026CC235986FFB4FF7 /* LoginItemService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItemService.swift; sourceTree = "<group>"; };
 		5F9922D65A7D90DB9BA63ED0 /* UPSTelemetryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UPSTelemetryTests.swift; sourceTree = "<group>"; };
 		607B45A149272D7305FDF7E6 /* NUTDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NUTDiscovery.swift; sourceTree = "<group>"; };
+		60F295A2C5B741BB049B4939 /* ReliabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReliabilityTests.swift; sourceTree = "<group>"; };
 		6147DFC2E41DAF635F023387 /* SquirrelApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquirrelApp.swift; sourceTree = "<group>"; };
 		615986FF006E2E644F42F535 /* NUTProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NUTProtocolTests.swift; sourceTree = "<group>"; };
 		6952B14DB4C594A2F74AE327 /* squirrelctl */ = {isa = PBXFileReference; includeInIndex = 0; path = squirrelctl; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -254,6 +256,7 @@
 				9A56F073EAA3C7948D84488B /* PowerProfileAdvisorTests.swift */,
 				2453BBBD9F46A49D25516CCE /* PowerScheduleTests.swift */,
 				E0B66BDAE783389C6DC510C0 /* PowerSourceSnapshotTests.swift */,
+				60F295A2C5B741BB049B4939 /* ReliabilityTests.swift */,
 				ACD232D698DC27A2FAEB00B4 /* UIRefinementTests.swift */,
 				BC1D81B8244E6CCEF05FD858 /* UPSIllustrationTests.swift */,
 				22D0465DBF9E7DCC00B4668D /* UPSNamingTests.swift */,
@@ -626,6 +629,7 @@
 				AEB6E25FA2E0CA8FA592D0E0 /* PowerProfileAdvisorTests.swift in Sources */,
 				515A49EF514A22D8EE64E7D6 /* PowerScheduleTests.swift in Sources */,
 				2B7AA362E6D47B8F04DA9CF4 /* PowerSourceSnapshotTests.swift in Sources */,
+				CD2F5C8E43F002670D1563E2 /* ReliabilityTests.swift in Sources */,
 				BB6A793FAA9815A547D7CA0C /* UIRefinementTests.swift in Sources */,
 				E7F36947FAC36DBE21660C0E /* UPSIllustrationTests.swift in Sources */,
 				889AFA7084204D4499D40251 /* UPSNamingTests.swift in Sources */,
@@ -906,14 +910,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = Squirrel;
 				CODE_SIGN_ENTITLEMENTS = Squirrel/Squirrel.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				INFOPLIST_FILE = Squirrel/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Squirrel;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.1.2;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -932,14 +936,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = Squirrel;
 				CODE_SIGN_ENTITLEMENTS = Squirrel/Squirrel.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				INFOPLIST_FILE = Squirrel/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Squirrel;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.1.2;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",

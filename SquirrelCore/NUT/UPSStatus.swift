@@ -47,6 +47,11 @@ public struct UPSStatusFlags: OptionSet, Sendable, Hashable {
         contains(.onBattery) || contains(.forcedShutdown)
     }
 
+    /// Missing or unrecognised status is not evidence of line power.
+    public var hasKnownPowerState: Bool {
+        isRunningOnBattery || (contains(.online) && !contains(.offline))
+    }
+
     /// Conditions that must reach `powerd` immediately, never debounced.
     public var isCritical: Bool {
         contains(.forcedShutdown) || contains(.lowBattery)
@@ -97,8 +102,14 @@ public struct UPSReading: Equatable, Sendable {
         self.upsName = upsName
         self.model = variables["device.model"] ?? variables["ups.model"]
         self.status = UPSStatusFlags(statusString: variables["ups.status"] ?? "")
-        self.batteryCharge = variables["battery.charge"].flatMap(Self.parseInteger)
-        self.batteryRuntime = variables["battery.runtime"].flatMap(Self.parseInteger)
+        self.batteryCharge = variables["battery.charge"].flatMap { raw in
+            guard let percent = Double(raw), (0...100).contains(percent) else { return nil }
+            return Int(percent)
+        }
+        self.batteryRuntime = variables["battery.runtime"].flatMap { raw in
+            guard let seconds = Double(raw), seconds >= 0 else { return nil }
+            return Int(exactly: seconds.rounded(.towardZero))
+        }
         self.load = variables["ups.load"].flatMap(Self.parseInteger)
         self.variables = variables
         self.observedAt = observedAt

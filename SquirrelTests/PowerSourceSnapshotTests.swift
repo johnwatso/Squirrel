@@ -88,6 +88,23 @@ final class PowerSourceSnapshotTests: XCTestCase {
         XCTAssertEqual(PowerSourceSnapshot(name: "x", state: .acPower, currentCapacity: -5).currentCapacity, 0)
     }
 
+    func testIncompleteReadingsNeverPublishHealthyMainsOrFabricatedCapacity() {
+        for status in ["", "UNKNOWN", "CHRG", "OFF", "OL OFF"] {
+            XCTAssertFalse(PowerSourceSnapshot.from(reading: reading(status: status)).isPresent, status)
+        }
+        for charge: Int? in [nil, -1, 101] {
+            for status in ["OL", "OB", "OB LB", "FSD"] {
+                let snapshot = PowerSourceSnapshot.from(reading: reading(status: status, charge: charge))
+                XCTAssertFalse(snapshot.isPresent)
+                XCTAssertNil(snapshot.timeToEmptyMinutes)
+            }
+        }
+        let critical = PowerSourceSnapshot.from(reading: reading(status: "FSD", charge: 0, runtime: -1))
+        XCTAssertTrue(critical.isPresent)
+        XCTAssertEqual(critical.state, .batteryPower)
+        XCTAssertNil(critical.timeToEmptyMinutes)
+    }
+
     func testDisplayNameOverridesTheModel() {
         let snapshot = PowerSourceSnapshot.from(reading: reading(status: "OL"), displayName: "Rack UPS")
         XCTAssertEqual(snapshot.name, "Rack UPS")

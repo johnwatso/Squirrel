@@ -55,6 +55,10 @@ struct MacProtectionStatus: Equatable {
         }
 
         switch integration {
+        case .incompleteTelemetry:
+            return .init(level: .attention, title: "Incomplete Reading", summary: "Missing UPS status or charge", explanation: "Squirrel needs a valid power state and battery percentage to share this UPS with macOS.")
+        case .paused:
+            return .init(level: .inactive, title: "Paused", summary: "Monitoring paused", explanation: "Resume monitoring to share the UPS with macOS.")
         case .noUPSConfigured, .connecting:
             return .init(level: .checking, title: "Checking…", summary: "Checking macOS connection…", explanation: nil)
         case .disconnected:

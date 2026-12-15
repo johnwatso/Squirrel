@@ -9,6 +9,7 @@ import os
 final class NUTDiscoveryService: ObservableObject {
     enum State: Equatable {
         case idle
+        case waitingForNetwork
         /// `fraction` is 0...1, so the UI can show real progress rather than
         /// an indeterminate spinner that never ends.
         case scanning(fraction: Double)
@@ -18,8 +19,10 @@ final class NUTDiscoveryService: ObservableObject {
         case unavailable(String)
 
         var isScanning: Bool {
-            if case .scanning = self { return true }
-            return false
+            switch self {
+            case .waitingForNetwork, .scanning: return true
+            default: return false
+            }
         }
     }
 
@@ -32,24 +35,37 @@ final class NUTDiscoveryService: ObservableObject {
     private let log = Logger(subsystem: "io.github.johnwatso.Squirrel", category: "Discovery")
     private var scanTask: Task<Void, Never>?
     private var authorizationBrowser: NWBrowser?
+    private var scanID = UUID()
     private let browserQueue = DispatchQueue(label: "io.github.johnwatso.Squirrel.discovery-authorization")
 
     var hasResults: Bool { !servers.isEmpty }
 
     func start(port: UInt16 = NUTProtocol.defaultPort) {
-        guard scanTask == nil else { return }
+        guard !state.isScanning else { return }
         servers = []
-        checkLocalNetworkAuthorization()
+        localNetworkDenied = false
 
         guard !NUTDiscovery.localSubnets().isEmpty else {
             state = .unavailable("This Mac isn't on a network Squirrel can search.")
             return
         }
 
+        // A first-run privacy prompt can leave connections waiting. Starting the
+        // sweep before it is answered loses those probes permanently.
+        state = .waitingForNetwork
+        let id = UUID()
+        scanID = id
+        checkLocalNetworkAuthorization(id: id, port: port)
+    }
+
+    /// Consume an authorized scan independently of the browser lifecycle.
+    func consume(_ events: AsyncStream<NUTDiscoveryEvent>) {
+        guard scanTask == nil else { return }
+        let id = scanID
         state = .scanning(fraction: 0)
         scanTask = Task { [weak self] in
-            for await event in NUTDiscovery.scan(port: port) {
-                guard let self else { return }
+            for await event in events {
+                guard let self, self.scanID == id, !Task.isCancelled else { return }
                 switch event {
                 case .found(let server):
                     self.insert(server)
@@ -58,7 +74,7 @@ final class NUTDiscoveryService: ObservableObject {
                     self.state = .scanning(fraction: Double(completed) / Double(total))
                 }
             }
-            guard let self, !Task.isCancelled else { return }
+            guard let self, self.scanID == id, !Task.isCancelled else { return }
             self.state = .finished
             self.scanTask = nil
             self.log.notice("Discovery finished with \(self.servers.count, privacy: .public) server(s)")
@@ -78,11 +94,14 @@ final class NUTDiscoveryService: ObservableObject {
     }
 
     func stop() {
+        scanID = UUID()
         scanTask?.cancel()
         scanTask = nil
         authorizationBrowser?.cancel()
         authorizationBrowser = nil
-        if state.isScanning { state = .idle }
+        localNetworkDenied = false
+        servers = []
+        state = .idle
     }
 
     /// Keeps the list sorted by address so rows do not jump around as replies
@@ -93,21 +112,37 @@ final class NUTDiscoveryService: ObservableObject {
         servers.sort { $0.host.compare($1.host, options: .numeric) == .orderedAscending }
     }
 
-    /// Browsing a Bonjour service is the public mechanism macOS uses to
-    /// evaluate local network access. NUT does not advertise itself, so a
-    /// result is never expected here — but a policy-denied DNS-SD error is a
-    /// definite answer that the switch in System Settings is off.
-    private func checkLocalNetworkAuthorization() {
-        guard authorizationBrowser == nil else { return }
+    /// Keep the browser alive while macOS waits for the privacy decision. It
+    /// becomes ready automatically if access is subsequently granted.
+    private func checkLocalNetworkAuthorization(id: UUID, port: UInt16) {
         let browser = NWBrowser(for: .bonjour(type: "_nut._tcp", domain: nil), using: .tcp)
         authorizationBrowser = browser
-
-        browser.stateUpdateHandler = { [weak self] state in
-            guard case let .waiting(error) = state, case let .dns(code) = error, code == -65_570 else { return }
+        browser.stateUpdateHandler = { [weak self] browserState in
             Task { @MainActor [weak self] in
-                self?.localNetworkDenied = true
-                self?.authorizationBrowser?.cancel()
-                self?.authorizationBrowser = nil
+                guard let self, self.scanID == id else { return }
+                switch browserState {
+                case .ready:
+                    self.localNetworkDenied = false
+                    if case .waitingForNetwork = self.state {
+                        self.consume(NUTDiscovery.scan(port: port))
+                    }
+                case .waiting(let error):
+                    if case .dns(let code) = error, code == -65_570 {
+                        self.localNetworkDenied = true
+                        self.scanTask?.cancel()
+                        self.scanTask = nil
+                        self.servers = []
+                        self.state = .waitingForNetwork
+                    }
+                case .failed:
+                    self.scanTask?.cancel()
+                    self.scanTask = nil
+                    self.state = .unavailable("Squirrel couldn't start a network search.")
+                    self.authorizationBrowser?.cancel()
+                    self.authorizationBrowser = nil
+                default:
+                    break
+                }
             }
         }
         browser.start(queue: browserQueue)

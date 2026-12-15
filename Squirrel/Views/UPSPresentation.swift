@@ -61,7 +61,7 @@ enum UPSStatusPresentation {
             || status.contains(.alarm) || status.contains(.overload) {
             return .critical
         }
-        if status.contains(.onBattery) || status.contains(.replaceBattery)
+        if !status.hasKnownPowerState || status.contains(.onBattery) || status.contains(.replaceBattery)
             || status.contains(.bypass) || status.contains(.calibrating)
             || status.contains(.offline) {
             return .caution

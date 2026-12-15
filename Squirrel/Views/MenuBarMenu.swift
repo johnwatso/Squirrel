@@ -239,7 +239,7 @@ final class MenuBarMenu: NSObject, NSMenuDelegate {
     /// commands stay text-only so they never look like the main actions.
     private func controlsEntry() -> MenuEntry {
         var submenu: [MenuEntry] = [
-            .action(id: "refresh", title: "Refresh Now", symbol: "arrow.clockwise") { [appModel] in
+            .action(id: "refresh", title: "Refresh Now", symbol: "arrow.clockwise", isEnabled: !monitor.isPaused) { [appModel] in
                 appModel.monitor.restart()
                 appModel.refreshPowerProfileAdvice()
             },

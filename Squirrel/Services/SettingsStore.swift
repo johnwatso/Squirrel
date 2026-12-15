@@ -13,7 +13,7 @@ final class SettingsStore: ObservableObject {
 
     private var removedHistoryIDs: [String: UUID]
     private let defaults: UserDefaults
-    let credentialStore: any CredentialStoring
+    private let credentialStore: any CredentialStoring
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -80,18 +80,38 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    func remove(id: UUID) {
+    /// Commit the new connection only after its credentials are stored. A
+    /// failed move must leave the old endpoint and its password usable.
+    func saveConnection(_ device: UPSDevice, password: String?) throws {
+        let account = device.keychainAccount
+        if let old = self.device(id: device.id)?.keychainAccount, old != account,
+           !devices.contains(where: { $0.id != device.id && $0.keychainAccount == old }) {
+            let previous = try credentialStore.password(forAccount: account)
+            try credentialStore.setPassword(password, forAccount: account)
+            do {
+                try credentialStore.setPassword(nil, forAccount: old)
+            } catch {
+                try credentialStore.setPassword(previous, forAccount: account)
+                throw error
+            }
+        } else {
+            try credentialStore.setPassword(password, forAccount: account)
+        }
+        upsert(device)
+    }
+
+    func remove(id: UUID) throws {
         if let device = device(id: id) {
+            try credentialStore.setPassword(nil, forAccount: device.keychainAccount)
             let key = Self.historyKey(host: device.host, port: device.port, upsName: device.upsName)
             removedHistoryIDs[key] = device.id
             save(removedHistoryIDs, forKey: Keys.removedHistoryIDs)
-            credentialStore.setPassword(nil, forAccount: device.keychainAccount)
         }
         devices.removeAll { $0.id == id }
     }
 
-    func password(for device: UPSDevice) -> String? {
-        credentialStore.password(forAccount: device.keychainAccount)
+    func password(for device: UPSDevice) throws -> String? {
+        try credentialStore.password(forAccount: device.keychainAccount)
     }
 
     private func save<T: Encodable>(_ value: T, forKey key: String) {

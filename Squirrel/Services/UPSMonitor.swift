@@ -24,19 +24,32 @@ final class UPSMonitor: ObservableObject {
     @Published private(set) var busyDeviceIDs: Set<UUID> = []
 
     private let settings: SettingsStore
-    private let publisher: PowerSourcePublisher
+    let publisher: any PowerSourcePublishing
     private let sleepAssertion: SleepAssertionService
     private let notifications: NotificationService
     private let history: PowerHistory
     private let log = Logger(subsystem: "io.github.johnwatso.Squirrel", category: "Monitor")
 
     private var restartGeneration = 0
-    private var publicationOwner: UUID?
+    /// Edits can point the same saved device ID at a different physical UPS.
+    private struct Owner: Equatable {
+        let id: UUID
+        let endpoint: String
+    }
+    private var publicationOwner: Owner?
+    private var configuredOwner: Owner? {
+        guard settings.preferences.publishPowerSource, let device = settings.systemDevice else { return nil }
+        return Owner(id: device.id, endpoint: device.keychainAccount)
+    }
     private var pollTasks: [UUID: Task<Void, Never>] = [:]
     private var watchdog: Task<Void, Never>?
     private var clients: [UUID: NUTClient] = [:]
-    /// When the UPS was first seen on battery, for debouncing.
-    private var onBatterySince: [UUID: Date] = [:]
+    /// A transport refresh must not restart an outage or undo a critical report.
+    private enum Outage {
+        case pending(ContinuousClock.Instant)
+        case confirmed
+    }
+    private var outage: Outage?
 
     /// The last condition announced for each UPS, so notifications and events
     /// fire on a change and never on a poll.
@@ -59,7 +72,7 @@ final class UPSMonitor: ObservableObject {
 
     init(
         settings: SettingsStore,
-        publisher: PowerSourcePublisher,
+        publisher: any PowerSourcePublishing,
         sleepAssertion: SleepAssertionService,
         notifications: NotificationService,
         history: PowerHistory
@@ -78,7 +91,7 @@ final class UPSMonitor: ObservableObject {
 
     func start() {
         guard !isPaused else { return }
-        publicationOwner = settings.preferences.publishPowerSource ? settings.systemDevice?.id : nil
+        publicationOwner = configuredOwner
         for device in settings.devices where pollTasks[device.id] == nil {
             startPolling(device)
         }
@@ -86,8 +99,8 @@ final class UPSMonitor: ObservableObject {
     }
 
     func restart() {
-        let nextOwner = settings.preferences.publishPowerSource ? settings.systemDevice?.id : nil
-        let ownerChanged = publicationOwner != nextOwner
+        let ownerChanged = publicationOwner != configuredOwner
+        if ownerChanged { outage = nil }
         stopAll()
         let generation = restartGeneration
         Task {
@@ -107,8 +120,12 @@ final class UPSMonitor: ObservableObject {
         let wasPaused = isPaused
         isPaused = true
         stopAll()
-        await publisher.withdraw()
+        states.removeAll()
+        availableCommands.removeAll()
+        outage = nil
+        publicationOwner = nil
         sleepAssertion.endHoldingAwake()
+        await publisher.withdraw()
         await history.finishWriting(recording: wasPaused ? nil : .monitoringPaused, for: settings.devices.map(\.id))
     }
 
@@ -126,7 +143,7 @@ final class UPSMonitor: ObservableObject {
 
     /// The live reading if there is one, otherwise the last one Squirrel had.
     func lastReading(for device: UPSDevice) -> UPSReading? {
-        state(for: device).reading ?? lastReadings[device.id]
+        isPaused ? nil : (state(for: device).reading ?? lastReadings[device.id])
     }
 
     /// Clears live monitoring state and writes the last pending history sample.
@@ -181,18 +198,28 @@ final class UPSMonitor: ObservableObject {
         watchdog = nil
         for client in clients.values { Task { await client.abort() } }
         clients.removeAll()
-        onBatterySince.removeAll()
         busyDeviceIDs.removeAll()
     }
 
     private func startPolling(_ device: UPSDevice) {
-        let password = settings.password(for: device)
-        let client = NUTClient(configuration: device.clientConfiguration(password: password))
-        clients[device.id] = client
         let interval = device.pollInterval
         states[device.id] = .connecting
 
         pollTasks[device.id] = Task { [weak self] in
+            // A locked Keychain is a retryable error, not an anonymous login.
+            let client: NUTClient
+            while true {
+                guard let self, !Task.isCancelled else { return }
+                do {
+                    let password = try self.settings.password(for: device)
+                    client = NUTClient(configuration: device.clientConfiguration(password: password))
+                    self.clients[device.id] = client
+                    break
+                } catch {
+                    await self.handle(error: error, for: device)
+                    try? await Task.sleep(for: .seconds(interval))
+                }
+            }
             defer { Task { await client.abort() } }
             var haveCommands = false
             while !Task.isCancelled {
@@ -215,7 +242,7 @@ final class UPSMonitor: ObservableObject {
                     guard !Task.isCancelled else { break }
                     await self?.handle(error: error, for: device)
                 }
-                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                try? await Task.sleep(for: .seconds(interval))
             }
         }
     }
@@ -243,7 +270,10 @@ final class UPSMonitor: ObservableObject {
         lastReadings[device.id] = reading
         failingSince[device.id] = nil
         history.record(reading, for: device.id)
-        transition(to: Self.condition(for: reading), for: device, reading: reading)
+        // An unknown status must never announce that mains power returned.
+        if reading.status.hasKnownPowerState || reading.status.isCritical {
+            transition(to: Self.condition(for: reading), for: device, reading: reading)
+        }
         await updateSystem(with: reading, for: device)
     }
 
@@ -367,10 +397,13 @@ final class UPSMonitor: ObservableObject {
     private func expireStaleReading() async {
         guard !Task.isCancelled, settings.preferences.publishPowerSource,
               let device = settings.systemDevice,
-              Self.readingHasExpired(lastUpdated[device.id], maxAge: max(settings.preferences.readingMaxAge, device.pollInterval * 3)),
-              await publisher.isPublishing
-        else { return }
-        if await publisher.publishedSnapshot?.isPresent == true {
+              let updated = lastUpdated[device.id],
+              Self.readingHasExpired(updated, maxAge: max(settings.preferences.readingMaxAge, device.pollInterval * 3)),
+              await publisher.isPublishing else { return }
+        let wasPresent = await publisher.publishedSnapshot?.isPresent == true
+        // A pause or a new reading can overtake the watchdog at either await.
+        guard !Task.isCancelled, !isPaused, lastUpdated[device.id] == updated else { return }
+        if wasPresent {
             log.error("\(device.displayName, privacy: .public): no reading for too long; telling macOS the UPS is unavailable")
         }
         _ = try? await publisher.publish(.unavailable(name: device.displayName))
@@ -393,25 +426,26 @@ final class UPSMonitor: ObservableObject {
         )
 
         if reading.status.isRunningOnBattery {
-            let first = onBatterySince[device.id] ?? Date()
-            onBatterySince[device.id] = first
-            let elapsed = Date().timeIntervalSince(first)
-
-            // FSD and low battery are never debounced: the server has already
-            // decided, and delay here costs the Mac its shutdown window.
-            let settled = reading.status.isCritical || elapsed >= settings.preferences.onBatteryDebounce
-            if !settled {
+            if outage == nil { outage = .pending(.now) }
+            if case .pending(let start) = outage,
+               reading.status.isCritical || start.duration(to: .now) >= .seconds(settings.preferences.onBatteryDebounce) {
+                outage = .confirmed
+            }
+            if case .pending = outage {
                 snapshot.state = .acPower
             } else if settings.preferences.preventSleepDuringOutage {
                 sleepAssertion.beginHoldingAwake(reason: "\(device.displayName) is running on battery")
+            } else {
+                sleepAssertion.endHoldingAwake()
             }
-        } else {
-            onBatterySince[device.id] = nil
+        } else if reading.status.hasKnownPowerState {
+            outage = nil
             sleepAssertion.endHoldingAwake()
         }
 
         do {
             try await publisher.publish(snapshot)
+            guard !Task.isCancelled else { return }
             systemIntegrationUnavailable = false
             if snapshot.state == .batteryPower {
                 confirmProtection(for: device)
@@ -438,7 +472,7 @@ final class UPSMonitor: ObservableObject {
     /// running from this UPS. Only then has the integration been shown to
     /// work: macOS has accepted the outage and its shutdown rules are live.
     private func confirmProtection(for device: UPSDevice) {
-        guard let entry = SystemPowerSources.publishedUPS(named: device.displayName),
+        guard let entry = publisher.systemUPS(named: device.displayName),
               entry.state == PSValue.batteryPower else { return }
         // Once a minute is plenty; the date only needs to say which outage.
         if let last = protectionVerifiedAt[device.id], Date().timeIntervalSince(last) < 60 { return }

@@ -89,6 +89,17 @@ final class UPSReadingTests: XCTestCase {
         }
     }
 
+    func testOutOfRangeValuesStayUnknownInsteadOfBeingClampedOrTruncated() {
+        for charge in ["-0.1", "-1", "100.1", "101"] {
+            let reading = UPSReading(upsName: "ups", variables: [
+                "ups.status": "OL", "battery.charge": charge, "battery.runtime": "-1"
+            ])
+            XCTAssertNil(reading.batteryCharge)
+            XCTAssertNil(reading.batteryRuntime)
+            XCTAssertEqual(reading.variables["battery.charge"], charge)
+        }
+    }
+
     func testFreshnessIsMeasuredAgainstWhenTheReadingWasTaken() {
         let takenAt = Date()
         let reading = UPSReading(upsName: "ups", status: .init(statusString: "OL"), observedAt: takenAt)
