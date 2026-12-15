@@ -3,37 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Squirrel 0.1.2 - Release Notes</title>
+  <title>Prepare Squirrel 0.1.2 reliability fixes - Release Notes</title>
   <style>
     :root { color-scheme: light dark; }
-    body { margin: 0; padding: 32px 20px 48px; font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f4f6f8; color: #0f1720; }
-    main { max-width: 760px; margin: 0 auto; padding: 28px; border-radius: 22px; background: rgba(255, 255, 255, 0.86); box-shadow: 0 20px 60px rgba(15, 23, 32, 0.10); }
+    body {
+      margin: 0;
+      padding: 32px 20px 48px;
+      font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f4f6f8;
+      color: #0f1720;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 28px;
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.86);
+      box-shadow: 0 20px 60px rgba(15, 23, 32, 0.10);
+    }
     h1 { margin: 0 0 6px; font-size: 30px; line-height: 1.15; }
-    h2 { margin: 24px 0 8px; font-size: 20px; }
     .meta { margin: 0 0 24px; color: #52606d; font-size: 14px; }
-    a { color: inherit; }
-    li + li { margin-top: 8px; }
+    p { margin: 0 0 16px; }
+    a { color: #0a67a3; text-decoration: none; }
+    a:hover { text-decoration: underline; }
     @media (prefers-color-scheme: dark) {
       body { background: #0b1015; color: #edf2f7; }
-      main { background: rgba(15, 23, 32, 0.88); box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45); }
+      main {
+        background: rgba(15, 23, 32, 0.88);
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+      }
       .meta { color: #9fb0c2; }
+      a { color: #73c3ff; }
     }
   </style>
 </head>
 <body>
   <main>
-    <h1>Squirrel 0.1.2</h1>
-    <p class="meta">Unreleased</p>
-    <h2>Fixed</h2>
-    <ul>
-      <li>Refreshing or reconnecting during a confirmed outage keeps the Mac on UPS power until the UPS reports that mains power has returned.</li>
-      <li>Missing power status or battery charge no longer appears to macOS as mains power with a full battery.</li>
-      <li>The setup assistant waits for local network access and displays new servers as it finds them.</li>
-      <li>Monitoring starts even when sharing with macOS is off or unavailable. Adding another UPS leaves the existing power source in place.</li>
-      <li>Pausing monitoring clears live readings from the dashboard, menu bar, Shortcuts and squirrelctl.</li>
-      <li>Changing the server address or port clears the previous sign-in. Squirrel reports Keychain errors and preserves the existing connection if saving fails.</li>
-      <li>Slow or oversized server responses time out or stop at a size limit so monitoring can reconnect.</li>
-    </ul>
+    <h1>Prepare Squirrel 0.1.2 reliability fixes</h1>
+    <p class="meta">Version 0.1.2</p>
+    <p>Prepare Squirrel 0.1.2 reliability fixes</p>
+<p>Preserve confirmed outages through reconnects, reject incomplete power-source telemetry, and clear live readings on pause. Fix discovery and monitoring-only setup, scope credentials to their server, handle Keychain errors, and bound NUT replies.</p>
+<p>Add macOS CI, regression tests and release notes, and remove the tracked coverage artifact.</p>
+    <p><strong>Commit:</strong> <a href="https://github.com/johnwatso/Squirrel/commit/37200a9e2116b8d2c930ea005f8c03f429c19d12">37200a9</a></p>
   </main>
 </body>
 </html>
